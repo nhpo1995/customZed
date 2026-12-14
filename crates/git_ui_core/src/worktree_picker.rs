@@ -2361,6 +2361,60 @@ impl PickerDelegate for WorktreePickerDelegate {
                             this.end_slot(
                                 h_flex()
                                     .gap_0p5()
+                                    .when(self.project.read(cx).is_local(), |row| {
+                                        let path = worktree.path.clone();
+                                        row.child(
+                                            IconButton::new(
+                                                ("attach-worktree", ix),
+                                                IconName::Plus,
+                                            )
+                                            .icon_size(IconSize::Small)
+                                            .tooltip(Tooltip::text(
+                                                "Add Worktree to Current Project",
+                                            ))
+                                            .on_click(
+                                                cx.listener(move |picker, _, window, cx| {
+                                                    if picker
+                                                        .delegate
+                                                        .deleting_worktree_paths
+                                                        .contains(&path)
+                                                    {
+                                                        return;
+                                                    }
+                                                    let Some(workspace) =
+                                                        picker.delegate.workspace.upgrade()
+                                                    else {
+                                                        return;
+                                                    };
+                                                    let task =
+                                                        workspace.update(cx, |workspace, cx| {
+                                                            workspace.open_paths(
+                                                                vec![path.clone()],
+                                                                workspace::OpenOptions {
+                                                                    visible: Some(
+                                                                        workspace::OpenVisible::All,
+                                                                    ),
+                                                                    ..Default::default()
+                                                                },
+                                                                None,
+                                                                window,
+                                                                cx,
+                                                            )
+                                                        });
+                                                    cx.spawn(async move |_, _| {
+                                                        for result in
+                                                            task.await.into_iter().flatten()
+                                                        {
+                                                            result?;
+                                                        }
+                                                        anyhow::Ok(())
+                                                    })
+                                                    .detach_and_log_err(cx);
+                                                    cx.emit(DismissEvent);
+                                                }),
+                                            ),
+                                        )
+                                    })
                                     .child(open_in_new_window_button)
                                     .when(can_remove_from_window, |this| {
                                         let worktree_path = worktree.path.clone();

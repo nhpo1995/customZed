@@ -125,6 +125,8 @@ impl TerminalPanel {
         cx: &mut Context<Self>,
     ) {
         let assistant_enabled = self.assistant_enabled;
+        let terminal_panel = cx.weak_entity();
+        let workspace = self.workspace.clone();
         terminal_pane.update(cx, |pane, cx| {
             pane.set_render_tab_bar_buttons(cx, move |pane, window, cx| {
                 let split_context = pane
@@ -142,6 +144,11 @@ impl TerminalPanel {
                     return (None, None);
                 }
                 let focus_handle = pane.focus_handle(cx);
+                let panel = terminal_panel.clone();
+                let show_worktrees = workspace.upgrade().is_some_and(|workspace| {
+                    let project = workspace.read(cx).project().read(cx);
+                    project.is_local() && project.visible_worktrees(cx).nth(1).is_some()
+                });
                 let right_children = h_flex()
                     .gap(DynamicSpacing::Base02.rems(cx))
                     .child(
@@ -172,6 +179,26 @@ impl TerminalPanel {
                                 Some(menu)
                             }),
                     )
+                    .when(show_worktrees, |buttons| {
+                        buttons.child(
+                            PopoverMenu::new("worktree-terminals")
+                                .anchor(Anchor::TopRight)
+                                .trigger_with_tooltip(
+                                    IconButton::new(
+                                        "worktree-terminals-button",
+                                        IconName::GitWorktree,
+                                    )
+                                    .icon_size(IconSize::Small),
+                                    Tooltip::text("Worktree Terminals"),
+                                )
+                                .menu(move |window, cx| {
+                                    let panel = panel.upgrade()?;
+                                    Some(ContextMenu::build(window, cx, |menu, _, cx| {
+                                        panel.read(cx).worktree_terminal_menu(menu, cx)
+                                    }))
+                                }),
+                        )
+                    })
                     .when(assistant_enabled, |this| {
                         this.when_some(split_context.clone(), |this, focus_handle| {
                             this.child(InlineAssistTabBarButton { focus_handle })
@@ -224,6 +251,62 @@ impl TerminalPanel {
                 (None, right_children)
             });
         });
+    }
+
+    fn worktree_terminal_menu(&self, mut menu: ContextMenu, cx: &App) -> ContextMenu {
+        let Some(workspace) = self.workspace.upgrade() else {
+            return menu;
+        };
+        let project = workspace.read(cx).project().read(cx);
+        let roots: Vec<_> = project
+            .visible_worktrees(cx)
+            .filter_map(|worktree| worktree.read(cx).root_dir())
+            .collect();
+        for root in &roots {
+            menu = menu.header(root.display().to_string()).action(
+                "New Terminal",
+                Box::new(workspace::OpenTerminal {
+                    working_directory: root.to_path_buf(),
+                    local: false,
+                }),
+            );
+            for pane in self.center.panes() {
+                for item in pane.read(cx).items() {
+                    let Some(view) = item.act_as::<TerminalView>(cx) else {
+                        continue;
+                    };
+                    let terminal = view.read(cx).terminal().read(cx);
+                    let Some(cwd) = terminal
+                        .initial_working_directory()
+                        .map(PathBuf::from)
+                        .or_else(|| terminal.working_directory())
+                    else {
+                        continue;
+                    };
+                    let owner = roots
+                        .iter()
+                        .filter(|path| cwd.starts_with(path.as_ref()))
+                        .max_by_key(|path| path.components().count());
+                    if owner != Some(root) {
+                        continue;
+                    }
+                    let title = item.tab_content_text(0, cx);
+                    let id = item.item_id();
+                    let pane = pane.downgrade();
+                    menu = menu.entry(title, None, move |window, cx| {
+                        if let Some(pane) = pane.upgrade() {
+                            pane.update(cx, |pane, cx| {
+                                let index = pane.items().position(|item| item.item_id() == id);
+                                if let Some(index) = index {
+                                    pane.activate_item(index, true, true, window, cx);
+                                }
+                            });
+                        }
+                    });
+                }
+            }
+        }
+        menu
     }
 
     fn serialization_key(workspace: &Workspace) -> Option<String> {

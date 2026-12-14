@@ -1069,6 +1069,7 @@ impl TerminalBuilder {
             event_loop_task: Task::ready(Ok(())),
             background_executor: background_executor.clone(),
             path_style,
+            initial_working_directory: None,
             cwd_history: Vec::new(),
             pending_cwd_boundary: None,
             #[cfg(any(test, feature = "test-support"))]
@@ -1359,6 +1360,7 @@ impl TerminalBuilder {
                 event_loop_task: Task::ready(Ok(())),
                 background_executor,
                 path_style,
+                initial_working_directory: working_directory.clone(),
                 cwd_history: if is_remote_terminal {
                     Vec::new()
                 } else {
@@ -1556,6 +1558,7 @@ pub struct Terminal {
     event_loop_task: Task<Result<(), anyhow::Error>>,
     background_executor: BackgroundExecutor,
     path_style: PathStyle,
+    initial_working_directory: Option<PathBuf>,
     cwd_history: Vec<CwdHistoryEntry>,
     pending_cwd_boundary: Option<i32>,
     #[cfg(any(test, feature = "test-support"))]
@@ -2974,6 +2977,10 @@ impl Terminal {
             let term = term.lock();
             search_matches(&term, searcher)
         })
+    }
+
+    pub fn initial_working_directory(&self) -> Option<&std::path::Path> {
+        self.initial_working_directory.as_deref()
     }
 
     pub fn working_directory(&self) -> Option<PathBuf> {
