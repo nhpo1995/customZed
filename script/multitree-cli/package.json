@@ -1,0 +1,6 @@
+{
+  "name": "customzed-multitree",
+  "version": "1.0.0",
+  "private": true,
+  "bin": { "multitree": "cli.cjs" }
+}

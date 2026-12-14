@@ -23,14 +23,21 @@ function Start-Build([string]$Source, [string]$Profile) {
     if (!$Source) { throw 'No build selected.' }
     $exe = Join-Path $Source 'target/debug/zed.exe'
     if (!(Test-Path -LiteralPath $exe)) { throw "Missing $exe" }
-    $projectPath = if ($Project) { (Resolve-Path -LiteralPath $Project).Path } else { (Resolve-Path "$build/demo/main").Path }
+    $projectPath = if ($Project) { (Resolve-Path -LiteralPath $Project).Path } else { (Get-Location).Path }
     $env:ZED_RELEASE_CHANNEL = 'dev'
     Start-Process -FilePath $exe -WorkingDirectory $Source -ArgumentList ('--user-data-dir "{0}" "{1}"' -f (Join-Path $build $Profile), $projectPath)
 }
+New-Item -Type Directory -Path $build -Force | Out-Null
 $guard = [IO.File]::Open((Join-Path $build 'multitree.lock'), 'OpenOrCreate', 'ReadWrite', 'None')
 try {
     $state = if (Test-Path $statePath) { Get-Content $statePath -Raw | ConvertFrom-Json } else {
         [pscustomobject]@{ active=$repo; previous=$null; candidate=$null; activeTag='v1.32.0'; previousTag=$null; candidateTag=$null }
+    }
+    foreach ($key in 'activePatch','candidatePatch','previousPatch') {
+        if (!$state.PSObject.Properties[$key]) {
+            $value = if ($key -eq 'activePatch' -and $state.active -eq $repo) { '72a18d0a0682affd1adfa9a9cf69e0fce8dc8839' }
+            $state | Add-Member -NotePropertyName $key -NotePropertyValue $value
+        }
     }
     switch ($Action) {
         Status { $state; return }
@@ -40,7 +47,8 @@ try {
             if (!$state.candidate -or !(Test-Path "$($state.candidate)/target/debug/zed.exe")) { throw 'No built candidate.' }
             $state.previous, $state.previousTag = $state.active, $state.activeTag
             $state.active, $state.activeTag = $state.candidate, $state.candidateTag
-            $state.candidate = $state.candidateTag = $null
+            $state.previousPatch, $state.activePatch = $state.activePatch, $state.candidatePatch
+            $state.candidate = $state.candidateTag = $state.candidatePatch = $null
             Save-State
             $state
             return
@@ -49,6 +57,7 @@ try {
             if (!$state.previous -or !(Test-Path "$($state.previous)/target/debug/zed.exe")) { throw 'No previous build.' }
             $state.active, $state.previous = $state.previous, $state.active
             $state.activeTag, $state.previousTag = $state.previousTag, $state.activeTag
+            $state.activePatch, $state.previousPatch = $state.previousPatch, $state.activePatch
             Save-State
             $state
             return
@@ -57,26 +66,32 @@ try {
     $release = Invoke-RestMethod 'https://api.github.com/repos/zed-industries/zed/releases/latest'
     $tag = $release.tag_name
     if ($release.prerelease -or $tag -notmatch '^v\d+\.\d+\.\d+$') { throw "Unexpected release: $tag" }
-    if ($state.activeTag -eq $tag) { "Already running the latest stable base: $tag"; return }
-    if ($state.candidateTag -eq $tag -and (Test-Path "$($state.candidate)/target/debug/zed.exe")) { "Candidate ready: $tag. Use -Action Try."; return }
+    $paths = @('.', ':(exclude)README.md', ':(exclude)script/multitree.ps1', ':(exclude)script/multitree-cli/**')
+    $patchRevision = Run-Git $repo (@('log','-1','--format=%H',"$base..HEAD",'--') + $paths)
+    if (!$patchRevision) { throw 'Missing multiTree feature commits. Clone the full customZed repository.' }
+    if ($state.activePatch -eq $patchRevision -and $state.activeTag -eq $tag -and (Test-Path "$($state.active)/target/debug/zed.exe")) { "Active build uses the latest stable base: $tag"; return }
+    if ($state.candidatePatch -eq $patchRevision -and $state.candidateTag -eq $tag -and (Test-Path "$($state.candidate)/target/debug/zed.exe")) { "Candidate ready: $tag. Use -Action Try."; return }
     $id = [guid]::NewGuid().ToString('N').Substring(0,8)
     $candidate = Join-Path $build "updates/$tag-$id"
     $patches = Join-Path $candidate 'patches'
     $src = Join-Path $candidate 'zed'
     New-Item -ItemType Directory -Path $patches -Force | Out-Null
-    $files = @(Run-Git $repo @('format-patch','--binary','-o',$patches,"$base..multitree"))
+    $files = @(Run-Git $repo (@('format-patch','--binary','-o',$patches,"$base..HEAD",'--') + $paths))
     if (!$files.Count) { throw 'No multiTree patches found.' }
     Run-Git $candidate @('clone','--depth','1','--branch',$tag,$upstream,$src)
-    foreach ($file in $files) { Run-Git $src @('am',$file) }
+    foreach ($file in $files) { Run-Git $src @('-c','user.name=multiTree updater','-c','user.email=multitree@localhost','am',$file) }
     if ((Get-Content "$src/crates/zed/RELEASE_CHANNEL" -Raw).Trim() -ne 'stable') { throw 'Expected the stable channel.' }
     $channel = Select-String -Path "$src/rust-toolchain.toml" -Pattern '^channel\s*=\s*"([^"]+)"'
     $env:RUSTUP_TOOLCHAIN = $channel.Matches[0].Groups[1].Value
-    $env:CARGO_HOME = Join-Path $build cargo
-    $env:RUSTUP_HOME = Join-Path $build rustup
-    $env:PATH = "$env:CARGO_HOME\bin;$env:PATH"
+    $localRustup = Join-Path $build 'cargo/bin/rustup.exe'
+    if (Test-Path $localRustup) {
+        $env:CARGO_HOME = Join-Path $build cargo
+        $env:RUSTUP_HOME = Join-Path $build rustup
+        $env:PATH = "$env:CARGO_HOME\bin;$env:PATH"
+    }
     $env:CARGO_INCREMENTAL = '0'
     $env:CARGO_PROFILE_DEV_DEBUG = '0'
-    & "$env:CARGO_HOME/bin/rustup.exe" toolchain install $env:RUSTUP_TOOLCHAIN --profile minimal
+    & rustup.exe toolchain install $env:RUSTUP_TOOLCHAIN --profile minimal
     if ($LASTEXITCODE) { throw 'Rust toolchain installation failed.' }
     $finder = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
     $vs = & $finder -latest -products '*' -requires 'Microsoft.VisualStudio.Component.VC.Tools.x86.x64' -property installationPath
@@ -103,6 +118,7 @@ try {
             } finally { $zip.Dispose() }
         }
     } finally { Pop-Location }
+    $state.candidatePatch = $patchRevision
     $state.candidate, $state.candidateTag = $src, $tag
     Save-State
     "Candidate ready: $tag. Use -Action Try, then -Action Accept after checking Git and terminal switching."

@@ -1,6 +1,23 @@
 > [!IMPORTANT]
 > Remove this line to confirm you've reviewed this PR before submitting.
 
+# customZed · multiTree
+
+Bản Zed cho Windows x64 hỗ trợ thêm các Git worktree vào cùng project và chọn terminal theo từng worktree.
+
+Dùng Git, Node.js/npm, PowerShell 7, Rust qua rustup và [bộ công cụ build Zed cho Windows](docs/src/development/windows.md). Để cài lệnh từ checkout này:
+
+```powershell
+git clone https://github.com/nhpo1995/customZed.git
+cd customZed
+npm link ./script/multitree-cli
+multitree update
+```
+
+`multitree update` tìm bản stable mới nhất của Zed, áp lại các thay đổi từ checkout customZed cục bộ và build trong thư mục riêng. Ở lần cài mới, lệnh cũng build phiên bản đầu tiên. Khi build xong, chạy `multitree try .` trong repo muốn thử. Sau khi kiểm tra Git Panel và terminal, dùng `multitree accept` để chọn bản đó cho lần mở tiếp theo bằng `multitree launch .`. Xem các phiên bản bằng `multitree status`. Dùng `multitree rollback` để quay lại bản đã dùng trước đó. Nếu patch xung đột hoặc build lỗi, launcher tiếp tục dùng bản đang chọn.
+
+Để nhận các thay đổi tính năng hoặc CLI từ customZed, chạy `git pull --ff-only` trong checkout này. Giữ checkout sau khi cài vì npm liên kết lệnh trực tiếp tới mã nguồn.
+
 # Zed
 
 [![Zed](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/zed-industries/zed/main/assets/badge/v0.json)](https://zed.dev)
